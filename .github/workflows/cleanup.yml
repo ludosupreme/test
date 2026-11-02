@@ -1,0 +1,47 @@
+name: Cleanup
+
+# Deletes caches and artifacts older than the limit below, so nothing sits in your free storage.
+# Artifacts already expire after 1 day (retention-days: 1); this is the safety net and the only
+# way to remove caches, because GitHub has no cache lifetime setting.
+# Costs about 1 minute of Actions time per run (4 runs a day = about 120 minutes a month).
+# To spend less, change the cron to once a day, e.g. '17 3 * * *'.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      MAX_AGE_HOURS: 18   # run every 6 hours, so nothing is older than 24 hours
+    steps:
+      - name: Delete old caches
+        run: |
+          cutoff=$(date -u -d "$MAX_AGE_HOURS hours ago" +%Y-%m-%dT%H:%M:%SZ)
+          gh cache list --repo "$REPO" --limit 100 --json id,createdAt \
+            --jq ".[] | select(.createdAt < \"$cutoff\") | .id" |
+          while read -r id; do
+            [ -n "$id" ] || continue
+            echo "Deleting cache $id"
+            gh cache delete "$id" --repo "$REPO" || true
+          done
+
+      - name: Delete old artifacts
+        run: |
+          cutoff=$(date -u -d "$MAX_AGE_HOURS hours ago" +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.created_at < \"$cutoff\") | .id" |
+          while read -r id; do
+            [ -n "$id" ] || continue
+            echo "Deleting artifact $id"
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" || true
+          done
